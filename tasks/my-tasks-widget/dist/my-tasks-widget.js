@@ -1679,7 +1679,7 @@ var my_tasks_widget_awaiter = (undefined && undefined.__awaiter) || function (th
 
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
-const DEFAULT_API_TOKEN = "***REMOVED***";
+const DEFAULT_API_TOKEN = "";
 const DEFAULT_BASE_URL = "https://app.staffbase.com/api";
 const DEFAULT_PRIMARY_COLOR = "#da2e32";
 const DEFAULT_ACCENT_COLOR = "#da2e32";

@@ -861,7 +861,7 @@ const DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwhJDxf
 // one is configured AND a non-default sheet is actually requested (see pull).
 const LEGACY_APPS_SCRIPT_URL = DEFAULT_APPS_SCRIPT_URL;
 const SHEET_AWARE_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwx9kLTHM6ip_lk1_CcPCl4JiWP_PCV6UZh37E0GpbHbikexj0nyiNiNWFv_FOFbFRV/exec";
-const DEFAULT_API_TOKEN = "***REMOVED***";
+const DEFAULT_API_TOKEN = "";
 const DEFAULT_BASE_URL = "https://app.staffbase.com/api";
 const DEFAULT_PRIMARY_COLOR = "#da2e32";
 const DEFAULT_ACCENT_COLOR = "#da2e32";
