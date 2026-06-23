@@ -281,6 +281,12 @@ const STRINGS = {
         unassign: "Unassign",
         reassign: "Reassign",
         assign: "Assign",
+        save: "Save",
+        clearAll: "Clear",
+        nSelected: "{n} selected",
+        noneSelected: "None selected",
+        notifyAssignedText: "You were assigned a new task: {title}",
+        notifyGroupAssignedText: "Your group {group} was assigned a task: {title}",
         add: "Add",
         send: "Send",
         noCommentsYet: "No comments yet. Be the first to comment.",
@@ -1777,6 +1783,7 @@ const configurationSchema = {
         enablecomments: { type: "boolean", title: "Enable Comments (experimental)", default: false },
         allowtaskcreation: { type: "boolean", title: "Allow Task Creation", default: false },
         allowtaskassignment: { type: "boolean", title: "Allow Task Assignment (audit mode)", default: false },
+        notifyonassign: { type: "boolean", title: "Notify on Assignment", default: true },
         debugmode: { type: "boolean", title: "Debug Mode (on-screen logs)", default: false },
     },
     // When "Use Theme Colors" is off, expose the manual Primary/Accent pickers.
@@ -1816,6 +1823,7 @@ const uiSchema = {
     enablecomments: { "ui:help": "Experimental: show a comments section in the task detail panel (uses the logged-in user's session)" },
     allowtaskcreation: { "ui:help": "Show a “New Task” button so users can create tasks from this widget" },
     allowtaskassignment: { "ui:help": "In audit mode, allow reassigning a task (to a group or person) from its detail panel" },
+    notifyonassign: { "ui:help": "Send a Staffbase notification (“You were assigned a new task”) to people newly assigned a task via this widget" },
     debugmode: { "ui:help": "Show an on-screen log panel with a copy button — useful for debugging inside the mobile app" },
 };
 // ── Color utilities ───────────────────────────────────────────────────────────
@@ -1929,6 +1937,7 @@ const factory = (BaseBlockClass, widgetApi) => {
                 const enableComments = this.getAttribute("enablecomments") === "true";
                 const allowCreate = this.getAttribute("allowtaskcreation") === "true";
                 const allowAssign = this.getAttribute("allowtaskassignment") === "true";
+                const notifyOnAssign = this.getAttribute("notifyonassign") !== "false";
                 const storeSingular = this.getAttribute("storelabelsingular") || "Store";
                 const debugMode = this.getAttribute("debugmode") === "true";
                 const primaryRgb = hexToRgb(primaryColor);
@@ -1971,6 +1980,8 @@ const factory = (BaseBlockClass, widgetApi) => {
                 let usersList = null; // lazy, for reassign picker
                 let userGroupIds = [];
                 const groupMap = new Map(); // groupId → name
+                const EDIT_MARK = "[tasks:edit]"; // hidden audit-comment marker (shared w/ manager widget)
+                const isEditCommentText = (txt) => txt.trim().indexOf(EDIT_MARK) === 0;
                 // ── Render skeleton ────────────────────────────────────────────────
                 container.innerHTML = `
         <style>
@@ -2238,7 +2249,18 @@ const factory = (BaseBlockClass, widgetApi) => {
           .${p}-reassign-opt:hover{background:rgba(var(--primary-rgb),.06)}
           .${p}-reassign-opt span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
           .${p}-reassign-opt.unassign{color:var(--error);border-top:1px solid var(--border);font-weight:600}
+          .${p}-reassign-opt .${p}-ck{margin-inline-start:auto;color:var(--success);display:none;flex-shrink:0}
+          .${p}-reassign-opt.sel{background:rgba(var(--primary-rgb),.06)}
+          .${p}-reassign-opt.sel .${p}-ck{display:flex}
+          .${p}-reassign-opt.sel span:first-of-type{font-weight:600}
           .${p}-reassign-empty{padding:9px 12px;font-size:12px;color:var(--gray-lt)}
+          .${p}-reassign-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-top:1px solid var(--border);background:#fafafa}
+          .${p}-reassign-sel{font-size:11px;color:var(--gray);font-weight:600}
+          .${p}-reassign-save,.${p}-reassign-clear{width:auto!important;margin:0!important;font-family:inherit;font-size:12px;font-weight:700;border-radius:var(--r-sm);cursor:pointer;padding:6px 12px!important;border:none!important;line-height:normal!important}
+          .${p}-reassign-save{background:var(--primary)!important;color:var(--primary-text)!important}
+          .${p}-reassign-save:disabled{opacity:.5;cursor:default}
+          .${p}-reassign-clear{background:transparent!important;color:var(--gray)!important}
+          .${p}-reassign-clear:hover{color:var(--error)!important}
           .${p}-audit-detail-score{font-size:52px;font-weight:800;line-height:1;letter-spacing:-1px}
           .${p}-audit-detail-sub{font-size:14px;font-weight:700;margin:4px 0 16px}
           .${p}-detail.audit-view .${p}-detail-foot{display:none}
@@ -2835,7 +2857,10 @@ const factory = (BaseBlockClass, widgetApi) => {
                         catch (_) {
                             d = [];
                         }
-                        return Array.isArray(d) ? d : (d.data || []);
+                        const arr = Array.isArray(d) ? d : (d.data || []);
+                        // Hide the widget's own hidden [tasks:edit] audit comments (they only feed
+                        // the Manager Tasks activity feed).
+                        return arr.filter(c => !isEditCommentText(commentText(c).replace(/<[^>]+>/g, " ")));
                     });
                 }
                 // User lookup (for avatars + names on comments), cached.
@@ -2891,39 +2916,66 @@ const factory = (BaseBlockClass, widgetApi) => {
                     const pop = root.querySelector(`.${p}-reassign-pop`);
                     const search = root.querySelector(`.${p}-reassign-search`);
                     const results = root.querySelector(`.${p}-reassign-results`);
+                    const selLbl = root.querySelector(`.${p}-reassign-sel`);
+                    const saveBtn = root.querySelector(`.${p}-reassign-save`);
+                    const clearBtn = root.querySelector(`.${p}-reassign-clear`);
                     const gIco = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
                     const uIco = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+                    const ckIco = `<svg class="${p}-ck" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+                    // Multi-select: seed from the task's current assignment, toggle on click,
+                    // PATCH both arrays together on Save (the API accepts multiples).
+                    const selUsers = new Set(task.assigneeIds);
+                    const selGroups = new Set(task.groupIds);
                     const groupsArr = () => { const o = []; groupMap.forEach((name, id) => o.push({ id, name })); return o.sort((a, b) => a.name.localeCompare(b.name)); };
+                    const updateFoot = () => { const n = selUsers.size + selGroups.size; selLbl.textContent = n ? tr("nSelected").replace("{n}", String(n)) : tr("noneSelected"); };
                     const renderResults = (q) => {
                         const ql = q.trim().toLowerCase();
-                        const groups = groupsArr().filter(g => !ql || g.name.toLowerCase().includes(ql)).slice(0, 15);
-                        const users = (usersList || []).filter(u => !ql || u.name.toLowerCase().includes(ql)).slice(0, 15);
+                        const groups = groupsArr().filter(g => !ql || g.name.toLowerCase().includes(ql)).slice(0, 30);
+                        const users = (usersList || []).filter(u => !ql || u.name.toLowerCase().includes(ql)).slice(0, 30);
                         let html = "";
                         if (groups.length) {
-                            html += `<div class="${p}-reassign-h">${tr("groups")}</div>` + groups.map(g => `<div class="${p}-reassign-opt" data-type="group" data-id="${esc(g.id)}">${gIco}<span>${esc(g.name)}</span></div>`).join("");
+                            html += `<div class="${p}-reassign-h">${tr("groups")}</div>` + groups.map(g => `<div class="${p}-reassign-opt${selGroups.has(g.id) ? " sel" : ""}" data-type="group" data-id="${esc(g.id)}">${gIco}<span>${esc(g.name)}</span>${ckIco}</div>`).join("");
                         }
-                        html += `<div class="${p}-reassign-h">${tr("people")}</div>` + (users.length ? users.map(u => `<div class="${p}-reassign-opt" data-type="user" data-id="${esc(u.id)}">${uIco}<span>${esc(u.name)}</span></div>`).join("") : `<div class="${p}-reassign-empty">${usersList ? tr("noMatches") : tr("loading")}</div>`);
-                        html += `<div class="${p}-reassign-opt unassign" data-type="none" data-id="">${tr("unassign")}</div>`;
+                        html += `<div class="${p}-reassign-h">${tr("people")}</div>` + (users.length ? users.map(u => `<div class="${p}-reassign-opt${selUsers.has(u.id) ? " sel" : ""}" data-type="user" data-id="${esc(u.id)}">${uIco}<span>${esc(u.name)}</span>${ckIco}</div>`).join("") : `<div class="${p}-reassign-empty">${usersList ? tr("noMatches") : tr("loading")}</div>`);
                         results.innerHTML = html;
-                        results.querySelectorAll(`.${p}-reassign-opt`).forEach(o => o.addEventListener("click", () => apply(o.dataset.type, o.dataset.id)));
+                        results.querySelectorAll(`.${p}-reassign-opt`).forEach(o => o.addEventListener("click", () => {
+                            const el = o;
+                            const type = el.dataset.type;
+                            const id = el.dataset.id;
+                            const set = type === "group" ? selGroups : selUsers;
+                            if (set.has(id))
+                                set.delete(id);
+                            else
+                                set.add(id);
+                            el.classList.toggle("sel");
+                            updateFoot();
+                        }));
                     };
-                    const apply = (type, id) => my_tasks_widget_awaiter(this, void 0, void 0, function* () {
-                        const body = type === "group" ? { groupIds: [id], assigneeIds: [] } : type === "user" ? { assigneeIds: [id], groupIds: [] } : { assigneeIds: [], groupIds: [] };
-                        pop.style.display = "none";
-                        btn.disabled = true;
+                    const apply = () => my_tasks_widget_awaiter(this, void 0, void 0, function* () {
+                        const prevUsers = new Set(task.assigneeIds), prevGroups = new Set(task.groupIds);
+                        const body = { assigneeIds: [...selUsers], groupIds: [...selGroups] };
+                        saveBtn.disabled = true;
                         try {
                             const r = yield fetch(`${baseUrl}/tasks/${task.installationId}/task/${task.id}`, Object.assign(Object.assign({ method: "PATCH" }, apiOpts()), { body: JSON.stringify(body) }));
                             if (!r.ok)
                                 throw new Error(`HTTP ${r.status}`);
                             task.groupIds = body.groupIds;
                             task.assigneeIds = body.assigneeIds;
+                            // Hidden audit comment (→ Manager activity feed) + notify the newly assigned.
+                            const nm = (id) => { var _a; return ((_a = (usersList || []).find(u => u.id === id)) === null || _a === void 0 ? void 0 : _a.name) || groupMap.get(id) || id; };
+                            const allNames = [...body.assigneeIds, ...body.groupIds].map(nm);
+                            postEditComment(task, `reassigned “${task.title}” to ${allNames.length ? allNames.join(", ") : "no one"}`);
+                            const newUsers = body.assigneeIds.filter(id => !prevUsers.has(id));
+                            const newGroups = body.groupIds.filter(id => !prevGroups.has(id)).map(id => ({ id, name: groupMap.get(id) || id }));
+                            notifyAssigned(newUsers, newGroups, task.title);
+                            pop.style.display = "none";
                             hideBanner();
                             renderDetailContent(task);
                             load();
                         }
                         catch (e) {
                             showBanner("error", `Couldn't reassign: ${e.message}`);
-                            btn.disabled = false;
+                            saveBtn.disabled = false;
                         }
                     });
                     btn.addEventListener("click", () => my_tasks_widget_awaiter(this, void 0, void 0, function* () {
@@ -2934,6 +2986,7 @@ const factory = (BaseBlockClass, widgetApi) => {
                         pop.style.display = "block";
                         renderResults("");
                         search.value = "";
+                        updateFoot();
                         search.focus();
                         if (!usersList) {
                             yield fetchUsers();
@@ -2942,6 +2995,8 @@ const factory = (BaseBlockClass, widgetApi) => {
                         }
                     }));
                     search.addEventListener("input", () => renderResults(search.value));
+                    saveBtn.addEventListener("click", apply);
+                    clearBtn.addEventListener("click", () => { selUsers.clear(); selGroups.clear(); renderResults(search.value); updateFoot(); });
                 }
                 function initials(name) {
                     var _a, _b;
@@ -2974,6 +3029,42 @@ const factory = (BaseBlockClass, widgetApi) => {
                         catch (_) {
                             return null;
                         }
+                    });
+                }
+                // Hidden audit comment → feeds the Manager Tasks activity feed; suppressed
+                // from the visible comment list here. Best-effort (needs the user session).
+                function postEditComment(task, action) {
+                    return my_tasks_widget_awaiter(this, void 0, void 0, function* () {
+                        try {
+                            yield postComment(task, `${EDIT_MARK} ${action}`);
+                        }
+                        catch (_) { }
+                    });
+                }
+                // Notifications to newly-assigned people/groups (Basic token). Users get
+                // "You were assigned…"; each group gets a named "Your group X was assigned…".
+                function notifyAssigned(userIds, groups, title) {
+                    return my_tasks_widget_awaiter(this, void 0, void 0, function* () {
+                        if (!notifyOnAssign)
+                            return;
+                        const send = (ids, text) => my_tasks_widget_awaiter(this, void 0, void 0, function* () {
+                            if (!ids.length)
+                                return;
+                            const content = { en_US: { text } };
+                            if (locale && locale !== "en_US")
+                                content[locale] = { text };
+                            try {
+                                yield fetch(`${baseUrl}/branch/notifications`, apiOpts({
+                                    method: "POST",
+                                    body: JSON.stringify({ accessorIds: ids, channels: ["notificationCenter", "push"], content, icon: { en_US: { type: "font", char: "n" } } }),
+                                }));
+                            }
+                            catch (_) { }
+                        });
+                        if (userIds.length)
+                            yield send(userIds, tr("notifyAssignedText").replace("{title}", title));
+                        for (const g of groups)
+                            yield send([g.id], tr("notifyGroupAssignedText").replace("{group}", g.name).replace("{title}", title));
                     });
                 }
                 function commentText(c) {
@@ -3845,6 +3936,13 @@ const factory = (BaseBlockClass, widgetApi) => {
               <div class="${p}-reassign-pop" style="display:none">
                 <input type="text" class="${p}-reassign-search" placeholder="${tr("searchPeopleGroups")}">
                 <div class="${p}-reassign-results"></div>
+                <div class="${p}-reassign-foot">
+                  <span class="${p}-reassign-sel"></span>
+                  <span style="display:flex;gap:6px">
+                    <button type="button" class="${p}-reassign-clear">${tr("clearAll")}</button>
+                    <button type="button" class="${p}-reassign-save">${tr("save")}</button>
+                  </span>
+                </div>
               </div>
             </div>` : ""}
           </div>
@@ -4802,14 +4900,14 @@ const factory = (BaseBlockClass, widgetApi) => {
             }
         }
         static get observedAttributes() {
-            return ["apitoken", "baseurl", "usethemecolors", "primarycolor", "accentcolor", "backgroundcolor", "storelabelsingular", "storelabelplural", "typecolors", "showalltasks", "showdonetasks", "auditmode", "enablecomments", "allowtaskcreation", "allowtaskassignment", "debugmode"];
+            return ["apitoken", "baseurl", "usethemecolors", "primarycolor", "accentcolor", "backgroundcolor", "storelabelsingular", "storelabelplural", "typecolors", "showalltasks", "showdonetasks", "auditmode", "enablecomments", "allowtaskcreation", "allowtaskassignment", "notifyonassign", "debugmode"];
         }
     };
 };
 // ── Block registration ────────────────────────────────────────────────────────
 const blockDefinition = {
     name: "my-tasks-widget", label: "My Tasks Widget",
-    attributes: ["apitoken", "baseurl", "usethemecolors", "primarycolor", "accentcolor", "backgroundcolor", "storelabelsingular", "storelabelplural", "typecolors", "showalltasks", "showdonetasks", "auditmode", "enablecomments", "allowtaskcreation", "allowtaskassignment", "debugmode"],
+    attributes: ["apitoken", "baseurl", "usethemecolors", "primarycolor", "accentcolor", "backgroundcolor", "storelabelsingular", "storelabelplural", "typecolors", "showalltasks", "showdonetasks", "auditmode", "enablecomments", "allowtaskcreation", "allowtaskassignment", "notifyonassign", "debugmode"],
     factory, configurationSchema, uiSchema, blockLevel: "block", iconUrl: "",
 };
 window.defineBlock({ blockDefinition, author: "Staffbase", version: "1.0.0" });
